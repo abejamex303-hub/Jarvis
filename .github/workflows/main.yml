@@ -33,7 +33,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # No instalar el paquete obsoleto "tools".
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v3
         with:
@@ -41,11 +40,12 @@ jobs:
           accept-android-sdk-licenses: true
           packages: platform-tools
 
+      # setup-android ya acepta las licencias. No repetir "yes | sdkmanager":
+      # con pipefail, yes puede terminar con Broken pipe cuando sdkmanager cierra stdin.
       - name: Instalar plataforma y Build Tools
         shell: bash
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-35" \
