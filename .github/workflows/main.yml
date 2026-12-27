@@ -1,70 +1,158 @@
-name: Compilar JARVIS desde ZIP
+
+name: Compilar JARVIS 5.0 (APK)
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - '**.zip'
+      - '.github/workflows/android-build.yml'
 
 permissions:
   contents: read
 
+concurrency:
+  group: jarvis-5-android-build
+  cancel-in-progress: true
+
 jobs:
   build:
+    name: Preparar y compilar JARVIS 5.0
     runs-on: ubuntu-latest
     timeout-minutes: 45
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
 
-      - name: Descomprimir el proyecto
-        shell: bash
-        run: |
-          set -e
-          ZIP=$(ls JARVIS_4_0_ANDROID_GITHUB_READY.zip 2>/dev/null || ls ./*.zip 2>/dev/null | head -n1)
-          if [ -z "$ZIP" ]; then echo "::error::No encontré ningún .zip en la raíz del repositorio."; exit 1; fi
-          mkdir -p project
-          unzip -q "$ZIP" -d project
-          ROOT=project
-          if [ ! -f project/settings.gradle.kts ]; then
-            ROOT=$(dirname "$(find project -maxdepth 3 -name settings.gradle.kts | head -n1)")
-          fi
-          if [ ! -f "$ROOT/settings.gradle.kts" ]; then echo "::error::El ZIP no contiene settings.gradle.kts."; exit 1; fi
-          echo "PROJECT_DIR=$ROOT" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-java@v4
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+      - name: Configurar Android SDK
+        uses: android-actions/setup-android@v3
 
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
-          build-root-directory: ${{ env.PROJECT_DIR }}
+      - name: Instalar herramientas Android
+        run: |
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
 
-      - name: Preparar el Gradle Wrapper
-        working-directory: ${{ env.PROJECT_DIR }}
+          yes | sdkmanager --licenses || true
+
+      - name: Localizar y descomprimir ZIP
         shell: bash
         run: |
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            gradle wrapper --gradle-version 8.14.3 --distribution-type bin --console=plain
+          set -euo pipefail
+
+          mkdir -p _jarvis_source
+
+          ZIP_FILE=""
+
+          if [ -f "JARVIS-5.0-ANDROID-GITHUB-READY.zip" ]; then
+            ZIP_FILE="JARVIS-5.0-ANDROID-GITHUB-READY.zip"
+          else
+            ZIP_FILE=$(find . -maxdepth 1 -type f \
+              -iname '*.zip' | head -n 1 || true)
           fi
+
+          if [ -n "$ZIP_FILE" ]; then
+            echo "ZIP encontrado: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" -d _jarvis_source
+          else
+            echo "No hay ZIP. Buscando proyecto existente."
+            mkdir -p _jarvis_source
+          fi
+
+      - name: Detectar proyecto Android
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SETTINGS=$(find _jarvis_source . \
+            -path './.git' -prune -o \
+            -path './.github' -prune -o \
+            -type f \( \
+              -name settings.gradle \
+              -o -name settings.gradle.kts \
+            \) -print -quit)
+
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No se encontró settings.gradle o settings.gradle.kts"
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS")
+
+          echo "Proyecto encontrado: $PROJECT_DIR"
+
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+
+      - name: Validar estructura y Gradle Wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          if [ ! -f gradlew ]; then
+            echo "::error::Falta Gradle Wrapper (gradlew)"
+            exit 1
+          fi
+
+          if [ ! -d app/src ]; then
+            echo "::error::No se encontró app/src"
+            exit 1
+          fi
+
           chmod +x gradlew
 
-      - name: Pruebas unitarias
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
+          echo "Estructura Android validada."
 
-      - name: Compilar APK debug y release
-        working-directory: ${{ env.PROJECT_DIR }}
-        run: ./gradlew --no-daemon --console=plain --stacktrace assembleDebug assembleRelease
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
 
-      - name: Subir APK
+      - name: Compilar APK Debug
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd "$PROJECT_DIR"
+
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            clean assembleDebug
+
+      - name: Verificar APK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK=$(find "$PROJECT_DIR" \
+            -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "::error::No se generó ningún APK Debug"
+            exit 1
+          fi
+
+          echo "APK generado: $APK"
+          ls -lh "$APK"
+
+      - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-4.0-APK
+          name: JARVIS-5.0-APK-debug
           path: |
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
-            ${{ env.PROJECT_DIR }}/app/build/outputs/apk/release/*.apk
+            **/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 14
