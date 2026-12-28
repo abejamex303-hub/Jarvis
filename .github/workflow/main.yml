@@ -2,195 +2,170 @@ name: Compilar JARVIS 5.0 (APK)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - master
-    paths:
-      - '**.zip'
-      - '.github/workflows/main.yml'
+    inputs:
+      build_release:
+        description: "Compilar también el APK release"
+        type: boolean
+        default: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: jarvis-5-android-build
+  group: android-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Preparar y compilar JARVIS 5.0
+    name: Compilar, probar y generar APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      # Opcionales: si no existen, el release se firma con la clave debug (instalable igualmente).
+      KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
+      JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
+      JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
+      JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
-      - name: Descargar repositorio
-        uses: actions/checkout@v5
+      - name: Descargar el código
+        uses: actions/checkout@v4
 
-      - name: Configurar Java 17
-        uses: actions/setup-java@v5
+      - name: Comprobar que el proyecto está completo
+        shell: bash
+        run: |
+          missing=0
+          for f in settings.gradle.kts build.gradle.kts gradle.properties app/build.gradle.kts \
+                   app/src/main/AndroidManifest.xml app/src/main/java/com/jarvis/local/MainActivity.kt; do
+            if [ ! -f "$f" ]; then
+              echo "::error file=$f::Falta este archivo. Revisá que subiste TODAS las carpetas (incluida app/) al repositorio."
+              missing=1
+            fi
+          done
+          exit $missing
+
+      - name: Instalar JDK 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Configurar Android SDK
+      - name: Instalar Android SDK (acepta las licencias)
         uses: android-actions/setup-android@v3
         with:
-          cmdline-tools-version: '12266719'
-          accept-android-sdk-licenses: true
-          packages: platform-tools
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      - name: Instalar plataforma y Build Tools
+      - name: Forzar AndroidX en el proyecto compilado
         shell: bash
         run: |
           set -euo pipefail
-
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-          sdkmanager --list_installed
-
-      - name: Localizar y descomprimir ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p _jarvis_source
-
-          ZIP_FILE=""
-
-          if [ -f "JARVIS-5.0-ANDROID-GITHUB-READY.zip" ]; then
-            ZIP_FILE="JARVIS-5.0-ANDROID-GITHUB-READY.zip"
-          else
-            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit || true)"
-          fi
-
-          if [ -n "$ZIP_FILE" ]; then
-            echo "ZIP encontrado: $ZIP_FILE"
-            unzip -oq "$ZIP_FILE" -d _jarvis_source
-          else
-            echo "No hay ZIP en la raíz; se buscará el proyecto ya extraído."
-          fi
-
-      - name: Detectar proyecto Android
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          SETTINGS="$(find _jarvis_source . \
-            -path './.git' -prune -o \
-            -path './.github' -prune -o \
-            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)"
-
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::No se encontró settings.gradle ni settings.gradle.kts."
-            find . -maxdepth 4 -type f | head -200
-            exit 1
-          fi
-
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-
-          echo "Proyecto encontrado: $PROJECT_DIR"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-      - name: Activar AndroidX
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          touch gradle.properties
-
+          test -f gradle.properties || touch gradle.properties
           sed -i '/^[[:space:]]*android\.useAndroidX[[:space:]]*=/d' gradle.properties
           sed -i '/^[[:space:]]*android\.enableJetifier[[:space:]]*=/d' gradle.properties
-
           {
-            echo "android.useAndroidX=true"
-            echo "android.enableJetifier=true"
+            echo 'android.useAndroidX=true'
+            echo 'android.enableJetifier=true'
           } >> gradle.properties
-
-          echo "AndroidX activado:"
-          grep -E '^android\.(useAndroidX|enableJetifier)=' gradle.properties
-
-          grep -q '^android.useAndroidX=true$' gradle.properties || {
-            echo "::error::AndroidX no está activado."
-            exit 1
-          }
-
-          grep -q '^android.useAndroidX=true$' gradle.properties || {
-            echo "::error::AndroidX no está configurado."
-            exit 1
-          }
-
-      - name: Validar proyecto y Gradle Wrapper
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          if [ ! -f gradlew ]; then
-            echo "::error::Falta gradlew (Gradle Wrapper)."
-            exit 1
-          fi
-
-          if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            echo "::error::Falta gradle/wrapper/gradle-wrapper.properties."
-            exit 1
-          fi
-
-          if [ ! -d app/src ]; then
-            echo "::error::No se encontró app/src."
-            exit 1
-          fi
-
-          grep -q '^android.useAndroidX=true$' gradle.properties || {
-            echo "::error::AndroidX no está configurado."
-            exit 1
-          }
-
-          chmod +x gradlew
-
-          echo "Estructura Android validada."
-          echo "Configuración Gradle:"
-          cat gradle/wrapper/gradle-wrapper.properties
+          echo '--- gradle.properties efectivo ---'
+          cat gradle.properties
+          grep -qx 'android.useAndroidX=true' gradle.properties
+          grep -qx 'android.enableJetifier=true' gradle.properties
 
       - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
 
-      - name: Compilar APK Debug
+      - name: Validar el Gradle Wrapper
+        if: ${{ hashFiles('gradle/wrapper/gradle-wrapper.jar') != '' }}
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Preparar el Gradle Wrapper
         shell: bash
         run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          ./gradlew --no-daemon --stacktrace clean assembleDebug
-
-      - name: Verificar APK
-        id: apk
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK="$(find "$PROJECT_DIR" -type f \
-            -path '*/build/outputs/apk/debug/*.apk' \
-            -print -quit)"
-
-          if [ -z "$APK" ]; then
-            echo "::error::La compilación terminó sin generar un APK Debug."
-            exit 1
+          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "::warning::Falta parte del Gradle Wrapper en el repositorio; lo regenero con Gradle 8.14.3."
+            gradle wrapper --gradle-version 8.14.3 --distribution-type bin --console=plain
           fi
+          chmod +x gradlew
+          ./gradlew --version
 
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          echo "APK generado:"
-          ls -lh "$APK"
+      - name: Limpiar
+        run: ./gradlew --no-daemon --console=plain --stacktrace clean
 
-      - name: Publicar APK
+      - name: Pruebas unitarias
+        run: ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
+
+      - name: Compilar APK debug
+        run: ./gradlew --no-daemon --console=plain --stacktrace assembleDebug
+
+      - name: Preparar firma del release (si hay secretos)
+        if: ${{ inputs.build_release && env.KEYSTORE_BASE64 != '' }}
+        shell: bash
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jarvis-release.keystore"
+          echo "JARVIS_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.keystore" >> "$GITHUB_ENV"
+
+      - name: Compilar APK release
+        if: ${{ inputs.build_release }}
+        run: ./gradlew --no-daemon --console=plain --stacktrace assembleRelease
+
+      - name: Análisis lint (informativo, no bloquea)
+        continue-on-error: true
+        run: ./gradlew --no-daemon --console=plain lintDebug
+
+      - name: Comprobar que los APK existen
+        shell: bash
+        run: |
+          status=0
+          check() {
+            if ls $1 >/dev/null 2>&1; then
+              for f in $1; do
+                size=$(du -h "$f" | cut -f1)
+                echo "OK  $f ($size)"
+                echo "- \`$f\` — $size" >> "$GITHUB_STEP_SUMMARY"
+              done
+            else
+              echo "::error::No se generó $1"
+              status=1
+            fi
+          }
+          echo "### APK generados" >> "$GITHUB_STEP_SUMMARY"
+          check "app/build/outputs/apk/debug/*.apk"
+          if [ "${{ inputs.build_release }}" = "true" ]; then
+            check "app/build/outputs/apk/release/*.apk"
+          fi
+          exit $status
+
+      - name: Subir APK debug
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-5.0-APK-debug
-          path: ${{ env.APK_PATH }}
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
+
+      - name: Subir APK release
+        if: ${{ inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-5.0-APK-release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Subir informes (si algo falló)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: informes-de-error
+          path: |
+            app/build/reports/**
+            app/build/test-results/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Resumen del error
+        if: failure()
+        run: |
+          echo "::error::La compilación falló. Abrí el paso marcado con ❌ para ver el mensaje exacto; los informes están en el artefacto 'informes-de-error'."
