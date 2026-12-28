@@ -169,3 +169,4 @@ jobs:
         if: failure()
         run: |
           echo "::error::La compilación falló. Abrí el paso marcado con ❌ para ver el mensaje exacto; los informes están en el artefacto 'informes-de-error'."
+
