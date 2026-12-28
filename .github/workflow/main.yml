@@ -7,8 +7,8 @@ on:
       - main
       - master
     paths:
-      - "*.zip"
-      - ".github/workflows/main.yml"
+      - '**.zip'
+      - '.github/workflows/main.yml'
 
 permissions:
   contents: read
@@ -19,8 +19,9 @@ concurrency:
 
 jobs:
   build:
-    name: Compilar APK Android
+    name: Preparar y compilar JARVIS 5.0
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Descargar repositorio
@@ -30,16 +31,16 @@ jobs:
         uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v3
         with:
-          cmdline-tools-version: "12266719"
+          cmdline-tools-version: '12266719'
           accept-android-sdk-licenses: true
-          log-accepted-android-sdk-licenses: false
+          packages: platform-tools
 
-      - name: Instalar componentes Android
+      - name: Instalar plataforma y Build Tools
         shell: bash
         run: |
           set -euo pipefail
@@ -49,53 +50,50 @@ jobs:
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Descomprimir ZIP del proyecto
-        id: source
+          sdkmanager --list_installed
+
+      - name: Localizar y descomprimir ZIP
         shell: bash
         run: |
           set -euo pipefail
+
+          mkdir -p _jarvis_source
 
           ZIP_FILE=""
 
           if [ -f "JARVIS-5.0-ANDROID-GITHUB-READY.zip" ]; then
             ZIP_FILE="JARVIS-5.0-ANDROID-GITHUB-READY.zip"
           else
-            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' | head -n 1)"
+            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit || true)"
           fi
 
-          if [ -z "$ZIP_FILE" ]; then
-            echo "::error::No se encontró el ZIP del proyecto JARVIS."
-            exit 1
+          if [ -n "$ZIP_FILE" ]; then
+            echo "ZIP encontrado: $ZIP_FILE"
+            unzip -oq "$ZIP_FILE" -d _jarvis_source
+          else
+            echo "No hay ZIP en la raíz; se buscará el proyecto ya extraído."
           fi
-
-          echo "ZIP encontrado: $ZIP_FILE"
-
-          mkdir -p "$GITHUB_WORKSPACE/_jarvis_source"
-          unzip -q "$ZIP_FILE" -d "$GITHUB_WORKSPACE/_jarvis_source"
-
-          echo "Contenido descomprimido:"
-          find "$GITHUB_WORKSPACE/_jarvis_source" -maxdepth 3 -type f | head -n 100
 
       - name: Detectar proyecto Android
         shell: bash
         run: |
           set -euo pipefail
 
-          ROOT="$GITHUB_WORKSPACE/_jarvis_source"
+          SETTINGS="$(find _jarvis_source . \
+            -path './.git' -prune -o \
+            -path './.github' -prune -o \
+            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
+            -print -quit)"
 
-          SETTINGS_FILE="$(find "$ROOT" -type f \( \
-            -name settings.gradle -o \
-            -name settings.gradle.kts \
-          \) -print -quit)"
-
-          if [ -z "$SETTINGS_FILE" ]; then
+          if [ -z "$SETTINGS" ]; then
             echo "::error::No se encontró settings.gradle ni settings.gradle.kts."
+            find . -maxdepth 4 -type f | head -200
             exit 1
           fi
 
-          PROJECT_DIR="$(dirname "$SETTINGS_FILE")"
+          PROJECT_DIR="$(dirname "$SETTINGS")"
 
-          echo "Proyecto detectado: $PROJECT_DIR"
+          echo "Proyecto encontrado: $PROJECT_DIR"
           echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
 
       - name: Activar AndroidX
@@ -122,42 +120,47 @@ jobs:
             exit 1
           }
 
+          grep -q '^android.useAndroidX=true$' gradle.properties || {
+            echo "::error::AndroidX no está configurado."
+            exit 1
+          }
+
       - name: Validar proyecto y Gradle Wrapper
         shell: bash
         run: |
           set -euo pipefail
           cd "$PROJECT_DIR"
 
-          if [ ! -f "./gradlew" ]; then
-            echo "::error::No existe gradlew en el proyecto."
+          if [ ! -f gradlew ]; then
+            echo "::error::Falta gradlew (Gradle Wrapper)."
             exit 1
           fi
 
-          if [ ! -f "gradle/wrapper/gradle-wrapper.properties" ]; then
-            echo "::error::Falta gradle-wrapper.properties."
+          if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "::error::Falta gradle/wrapper/gradle-wrapper.properties."
             exit 1
           fi
 
-          if [ ! -d "app/src" ]; then
+          if [ ! -d app/src ]; then
             echo "::error::No se encontró app/src."
             exit 1
           fi
 
           grep -q '^android.useAndroidX=true$' gradle.properties || {
-            echo "::error::La propiedad AndroidX no está configurada."
+            echo "::error::AndroidX no está configurado."
             exit 1
           }
 
-          chmod +x ./gradlew
+          chmod +x gradlew
 
-          echo "Proyecto validado."
-          echo "Gradle Wrapper:"
+          echo "Estructura Android validada."
+          echo "Configuración Gradle:"
           cat gradle/wrapper/gradle-wrapper.properties
 
-      - name: Configurar caché Gradle
+      - name: Configurar Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Compilar APK
+      - name: Compilar APK Debug
         shell: bash
         run: |
           set -euo pipefail
@@ -170,27 +173,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cd "$PROJECT_DIR"
 
-          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          APK="$(find "$PROJECT_DIR" -type f \
+            -path '*/build/outputs/apk/debug/*.apk' \
+            -print -quit)"
 
-          if [ ! -f "$APK_PATH" ]; then
-            echo "::error::No se generó el APK esperado."
-            echo "Archivos APK encontrados:"
-            find . -type f -name '*.apk' -print
+          if [ -z "$APK" ]; then
+            echo "::error::La compilación terminó sin generar un APK Debug."
             exit 1
           fi
 
-          echo "APK generado correctamente:"
-          ls -lh "$APK_PATH"
-
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cp "$APK_PATH" "$GITHUB_WORKSPACE/output/JARVIS-5.0-debug.apk"
+          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+          echo "APK generado:"
+          ls -lh "$APK"
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
           name: JARVIS-5.0-APK-debug
-          path: output/JARVIS-5.0-debug.apk
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 14
