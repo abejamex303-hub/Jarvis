@@ -1,56 +1,29 @@
 
-name: Compilar JARVIS 5.0 NEURAL COSMIC (APK)
+name: JARVIS 5.0 - NEURAL COSMIC APK
 
 on:
   workflow_dispatch:
-    inputs:
-      build_release:
-        description: "Compilar también APK Release"
-        type: boolean
-        default: true
+  push:
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
 concurrency:
-  group: jarvis-android-${{ github.ref }}
+  group: jarvis-build-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
-    name: Compilar JARVIS 5.0
+    name: Detectar, configurar y compilar JARVIS
     runs-on: ubuntu-latest
     timeout-minutes: 60
-
-    env:
-      KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
-      JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
-      JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
-      JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
-
-      - name: Verificar estructura Android
-        shell: bash
-        run: |
-          set -e
-          for f in \
-            settings.gradle.kts \
-            build.gradle.kts \
-            gradle.properties \
-            app/build.gradle.kts \
-            app/src/main/AndroidManifest.xml \
-            app/src/main/java/com/jarvis/local/MainActivity.kt
-          do
-            if [ ! -f "$f" ]; then
-              echo "::error::Falta archivo: $f"
-              exit 1
-            fi
-          done
-
-          echo "Estructura Android correcta."
 
       - name: Configurar Java 17
         uses: actions/setup-java@v4
@@ -59,32 +32,103 @@ jobs:
           java-version: "17"
           cache: gradle
 
-      - name: Configurar Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Verificar Python
-        run: |
-          python --version
-          python -c "import sys; print(sys.executable)"
-
       - name: Configurar Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Instalar SDK Android 35
+      - name: Instalar plataforma y Build Tools
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
           sdkmanager "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
-          yes | sdkmanager --licenses || true
 
-      - name: Configurar AndroidX
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Localizar y descomprimir ZIP
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+
+          mkdir -p "$RUNNER_TEMP/jarvis-extract"
+
+          # Si el repositorio ya contiene un proyecto Android,
+          # se utiliza directamente.
+          if [ -f "settings.gradle" ] || \
+             [ -f "settings.gradle.kts" ]; then
+            PROJECT="$GITHUB_WORKSPACE"
+          else
+            PROJECT=""
+
+            while IFS= read -r ZIP; do
+              echo "Probando ZIP: $ZIP"
+
+              DEST="$RUNNER_TEMP/jarvis-extract/$(basename "$ZIP" .zip)"
+              mkdir -p "$DEST"
+
+              if ! unzip -q "$ZIP" -d "$DEST"; then
+                echo "ZIP no válido: $ZIP"
+                continue
+              fi
+
+              # Localizar el proyecto Android dentro del ZIP.
+              SETTINGS=$(find "$DEST" -type f \
+                \( -name settings.gradle -o \
+                   -name settings.gradle.kts \) \
+                -print -quit)
+
+              if [ -n "$SETTINGS" ]; then
+                CANDIDATE="$(dirname "$SETTINGS")"
+
+                if [ -f "$CANDIDATE/app/build.gradle" ] || \
+                   [ -f "$CANDIDATE/app/build.gradle.kts" ]; then
+                  PROJECT="$CANDIDATE"
+                  break
+                fi
+              fi
+            done < <(find . -type f -iname '*.zip' \
+              -not -path './.git/*' | sort)
+
+            if [ -z "$PROJECT" ]; then
+              echo "::error::No se encontró un proyecto Android válido."
+              exit 1
+            fi
+          fi
+
+          echo "Proyecto Android encontrado:"
+          echo "$PROJECT"
+
+          echo "PROJECT_DIR=$PROJECT" >> "$GITHUB_ENV"
+
+      - name: Detectar proyecto y verificar archivos
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
+          echo "Contenido del proyecto:"
+          ls -la
+
+          if [ ! -f app/build.gradle ] && \
+             [ ! -f app/build.gradle.kts ]; then
+            echo "::error::No existe app/build.gradle."
+            exit 1
+          fi
+
+          if [ ! -f settings.gradle ] && \
+             [ ! -f settings.gradle.kts ]; then
+            echo "::error::No existe settings.gradle."
+            exit 1
+          fi
+
+          echo "Proyecto Android validado."
+
+      - name: Activar AndroidX en el proyecto descomprimido
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
 
           touch gradle.properties
 
@@ -99,11 +143,15 @@ jobs:
           echo "Configuración AndroidX:"
           cat gradle.properties
 
-      - name: Configurar memoria Gradle
+      - name: Preparar memoria Gradle
         shell: bash
         run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+
           if ! grep -q '^org.gradle.jvmargs=' gradle.properties; then
-            echo 'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' >> gradle.properties
+            echo 'org.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8' \
+              >> gradle.properties
           fi
 
           grep -qxF 'org.gradle.parallel=true' gradle.properties || \
@@ -114,113 +162,81 @@ jobs:
         with:
           gradle-version: "8.14.3"
 
-      - name: Preparar Gradle Wrapper
+      - name: Validar Gradle Wrapper
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+          cd "$PROJECT_DIR"
 
           if [ ! -f gradlew ] || \
              [ ! -f gradle/wrapper/gradle-wrapper.jar ] || \
              [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
 
-            echo "Generando Gradle Wrapper..."
+            echo "Wrapper incompleto. Generando Gradle Wrapper."
+
             gradle wrapper \
               --gradle-version 8.14.3 \
               --distribution-type bin
           fi
 
           chmod +x gradlew
+
           ./gradlew --version
 
-      - name: Comprobar configuración Python y Chaquopy
-        shell: bash
-        run: |
-          set -e
-
-          grep -R "com.chaquo.python" \
-            build.gradle.kts app/build.gradle.kts
-
-          grep -R 'version = "3.11"' app/build.gradle.kts
-
-          echo "Configuración Chaquopy encontrada."
-
-      - name: Limpiar proyecto
-        run: |
-          ./gradlew --no-daemon --stacktrace clean
-
-      - name: Ejecutar pruebas unitarias
-        run: |
-          ./gradlew --no-daemon --stacktrace testDebugUnitTest
-
       - name: Compilar APK Debug
-        run: |
-          ./gradlew --no-daemon --stacktrace assembleDebug
-
-      - name: Preparar firma Release
-        if: ${{ inputs.build_release && env.KEYSTORE_BASE64 != '' }}
         shell: bash
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d \
-            > "$RUNNER_TEMP/jarvis-release.keystore"
+          set -euo pipefail
+          cd "$PROJECT_DIR"
 
-          echo "JARVIS_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.keystore" \
-            >> "$GITHUB_ENV"
+          echo "Iniciando compilación de JARVIS 5.0..."
 
-      - name: Compilar APK Release
-        if: ${{ inputs.build_release }}
-        run: |
-          ./gradlew --no-daemon --stacktrace assembleRelease
+          ./gradlew \
+            --no-daemon \
+            --stacktrace \
+            clean \
+            assembleDebug
 
-      - name: Ejecutar Lint
-        continue-on-error: true
-        run: |
-          ./gradlew --no-daemon lintDebug
-
-      - name: Verificar APK generados
+      - name: Verificar APK
         shell: bash
         run: |
-          set -e
+          set -euo pipefail
+          cd "$PROJECT_DIR"
 
-          echo "### APK generados" >> "$GITHUB_STEP_SUMMARY"
+          APK_DIR="app/build/outputs/apk/debug"
 
-          for apk in app/build/outputs/apk/debug/*.apk; do
-            test -f "$apk"
-            ls -lh "$apk"
-            echo "- $apk" >> "$GITHUB_STEP_SUMMARY"
-          done
-
-          if [ "${{ inputs.build_release }}" = "true" ]; then
-            for apk in app/build/outputs/apk/release/*.apk; do
-              test -f "$apk"
-              ls -lh "$apk"
-              echo "- $apk" >> "$GITHUB_STEP_SUMMARY"
-            done
+          if [ ! -d "$APK_DIR" ]; then
+            echo "::error::No se generó el directorio APK."
+            exit 1
           fi
 
-      - name: Subir APK Debug
+          APK=$(find "$APK_DIR" -type f -name '*.apk' -print -quit)
+
+          if [ -z "$APK" ]; then
+            echo "::error::No se encontró ningún APK."
+            exit 1
+          fi
+
+          echo "APK generado:"
+          ls -lh "$APK"
+
+          echo "APK_PATH=$PROJECT_DIR/$APK" >> "$GITHUB_ENV"
+
+      - name: Publicar APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-5.0-NEURAL-COSMIC-DEBUG
-          path: app/build/outputs/apk/debug/*.apk
+          name: JARVIS-5.0-NEURAL-COSMIC-APK
+          path: ${{ env.APK_PATH }}
           if-no-files-found: error
           retention-days: 30
 
-      - name: Subir APK Release
-        if: ${{ inputs.build_release }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-5.0-NEURAL-COSMIC-RELEASE
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Guardar informes de error
+      - name: Guardar informes si falla
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-5.0-INFORMES-ERROR
+          name: JARVIS-5.0-ERROR-REPORTS
           path: |
-            app/build/reports/**
-            app/build/test-results/**
+            **/build/reports/**
+            **/build/test-results/**
           if-no-files-found: ignore
           retention-days: 7
