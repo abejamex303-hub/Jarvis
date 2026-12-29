@@ -1,5 +1,4 @@
 
-
 name: JARVIS 4.0 - OVERLORD CORE
 
 on:
@@ -17,10 +16,6 @@ jobs:
     name: Build Android APK
     runs-on: ubuntu-latest
 
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -32,14 +27,13 @@ jobs:
           java-version: '17'
           cache: gradle
 
-      - name: Accept Android SDK licenses
-        shell: bash
-        run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
-      - name: Install Android platform tools
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools"
+      - name: Accept Android licenses
+        run: yes | sdkmanager --licenses || true
 
       - name: Grant Gradle permissions
         run: chmod +x ./gradlew
@@ -47,7 +41,7 @@ jobs:
       - name: Clean project
         run: ./gradlew clean
 
-      - name: Build debug APK
+      - name: Build JARVIS APK
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
@@ -57,3 +51,5 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+
