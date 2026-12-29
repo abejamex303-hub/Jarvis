@@ -1,0 +1,28 @@
+name: JARVIS APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: unzip -q JARVIS_4_0_ANDROID_ALPHA5_OVERLORD_CORE.zip
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - run: gradle --no-daemon :app:assembleDebug --stacktrace
+        working-directory: JARVIS_Android_4_0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JARVIS-APK
+          path: JARVIS_Android_4_0/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
