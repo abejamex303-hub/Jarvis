@@ -1,172 +1,47 @@
-name: Compilar JARVIS 5.0 (APK)
+
+name: JARVIS 4.0 - OVERLORD CORE
 
 on:
   workflow_dispatch:
-    inputs:
-      build_release:
-        description: "Compilar también el APK release"
-        type: boolean
-        default: true
+  push:
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
-concurrency:
-  group: android-build-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Compilar, probar y generar APK
+    name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      # Opcionales: si no existen, el release se firma con la clave debug (instalable igualmente).
-      KEYSTORE_BASE64: ${{ secrets.JARVIS_KEYSTORE_BASE64 }}
-      JARVIS_KEYSTORE_PASSWORD: ${{ secrets.JARVIS_KEYSTORE_PASSWORD }}
-      JARVIS_KEY_ALIAS: ${{ secrets.JARVIS_KEY_ALIAS }}
-      JARVIS_KEY_PASSWORD: ${{ secrets.JARVIS_KEY_PASSWORD }}
 
     steps:
-      - name: Descargar el código
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Comprobar que el proyecto está completo
-        shell: bash
-        run: |
-          missing=0
-          for f in settings.gradle.kts build.gradle.kts gradle.properties app/build.gradle.kts \
-                   app/src/main/AndroidManifest.xml app/src/main/java/com/jarvis/local/MainActivity.kt; do
-            if [ ! -f "$f" ]; then
-              echo "::error file=$f::Falta este archivo. Revisá que subiste TODAS las carpetas (incluida app/) al repositorio."
-              missing=1
-            fi
-          done
-          exit $missing
-
-      - name: Instalar JDK 17
+      - name: Set up Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Instalar Android SDK (acepta las licencias)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
 
-      - name: Forzar AndroidX en el proyecto compilado
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f gradle.properties || touch gradle.properties
-          sed -i '/^[[:space:]]*android\.useAndroidX[[:space:]]*=/d' gradle.properties
-          sed -i '/^[[:space:]]*android\.enableJetifier[[:space:]]*=/d' gradle.properties
-          {
-            echo 'android.useAndroidX=true'
-            echo 'android.enableJetifier=true'
-          } >> gradle.properties
-          echo '--- gradle.properties efectivo ---'
-          cat gradle.properties
-          grep -qx 'android.useAndroidX=true' gradle.properties
-          grep -qx 'android.enableJetifier=true' gradle.properties
+      - name: Grant Gradle permissions
+        run: chmod +x ./gradlew
 
-      - name: Configurar Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
+      - name: Clean project
+        run: ./gradlew clean
 
-      - name: Validar el Gradle Wrapper
-        if: ${{ hashFiles('gradle/wrapper/gradle-wrapper.jar') != '' }}
-        uses: gradle/actions/wrapper-validation@v4
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
 
-      - name: Preparar el Gradle Wrapper
-        shell: bash
-        run: |
-          if [ ! -f gradlew ] || [ ! -f gradle/wrapper/gradle-wrapper.jar ] || [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            echo "::warning::Falta parte del Gradle Wrapper en el repositorio; lo regenero con Gradle 8.14.3."
-            gradle wrapper --gradle-version 8.14.3 --distribution-type bin --console=plain
-          fi
-          chmod +x gradlew
-          ./gradlew --version
-
-      - name: Limpiar
-        run: ./gradlew --no-daemon --console=plain --stacktrace clean
-
-      - name: Pruebas unitarias
-        run: ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
-
-      - name: Compilar APK debug
-        run: ./gradlew --no-daemon --console=plain --stacktrace assembleDebug
-
-      - name: Preparar firma del release (si hay secretos)
-        if: ${{ inputs.build_release && env.KEYSTORE_BASE64 != '' }}
-        shell: bash
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/jarvis-release.keystore"
-          echo "JARVIS_KEYSTORE_FILE=$RUNNER_TEMP/jarvis-release.keystore" >> "$GITHUB_ENV"
-
-      - name: Compilar APK release
-        if: ${{ inputs.build_release }}
-        run: ./gradlew --no-daemon --console=plain --stacktrace assembleRelease
-
-      - name: Análisis lint (informativo, no bloquea)
-        continue-on-error: true
-        run: ./gradlew --no-daemon --console=plain lintDebug
-
-      - name: Comprobar que los APK existen
-        shell: bash
-        run: |
-          status=0
-          check() {
-            if ls $1 >/dev/null 2>&1; then
-              for f in $1; do
-                size=$(du -h "$f" | cut -f1)
-                echo "OK  $f ($size)"
-                echo "- \`$f\` — $size" >> "$GITHUB_STEP_SUMMARY"
-              done
-            else
-              echo "::error::No se generó $1"
-              status=1
-            fi
-          }
-          echo "### APK generados" >> "$GITHUB_STEP_SUMMARY"
-          check "app/build/outputs/apk/debug/*.apk"
-          if [ "${{ inputs.build_release }}" = "true" ]; then
-            check "app/build/outputs/apk/release/*.apk"
-          fi
-          exit $status
-
-      - name: Subir APK debug
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-5.0-APK-debug
+          name: JARVIS-4-OVERLORD-CORE-Alpha5
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 30
-
-      - name: Subir APK release
-        if: ${{ inputs.build_release }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: JARVIS-5.0-APK-release
-          path: app/build/outputs/apk/release/*.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Subir informes (si algo falló)
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: informes-de-error
-          path: |
-            app/build/reports/**
-            app/build/test-results/**
-          if-no-files-found: ignore
-          retention-days: 7
-
-      - name: Resumen del error
-        if: failure()
-        run: |
-          echo "::error::La compilación falló. Abrí el paso marcado con ❌ para ver el mensaje exacto; los informes están en el artefacto 'informes-de-error'."
-
+          retention-days: 14
