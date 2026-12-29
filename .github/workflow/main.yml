@@ -3,24 +3,40 @@ name: JARVIS 4.0 - OVERLORD CORE
 
 on:
   workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Tipo de compilación"
+        required: true
+        default: "debug"
+        type: choice
+        options:
+          - debug
+
   push:
     branches:
       - main
-      - master
 
 permissions:
   contents: read
 
 jobs:
   build:
-    name: Build Android APK
+    name: Build JARVIS Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
+        with:
+          ref: main
 
-      - name: Set up Java
+      - name: Verify branch and workflow
+        run: |
+          echo "Branch: $GITHUB_REF"
+          echo "Commit: $GITHUB_SHA"
+          echo "Workflow: $GITHUB_WORKFLOW"
+
+      - name: Set up Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -35,13 +51,19 @@ jobs:
       - name: Accept Android licenses
         run: yes | sdkmanager --licenses || true
 
+      - name: Verify project structure
+        run: |
+          ls -la
+          test -f gradlew
+          test -d app
+
       - name: Grant Gradle permissions
         run: chmod +x ./gradlew
 
       - name: Clean project
         run: ./gradlew clean
 
-      - name: Build JARVIS APK
+      - name: Build APK
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
@@ -51,3 +73,5 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+
