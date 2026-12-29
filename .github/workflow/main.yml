@@ -13,49 +13,38 @@ permissions:
 
 jobs:
   build:
-    name: Compile JARVIS Android
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
 
-      - name: Set up Java 17
+      - name: Set up Java
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager "platforms;android-35"
-          sdkmanager "build-tools;35.0.0"
-
-      - name: Extract JARVIS Alpha 5
-        run: |
-          unzip -q JARVIS_4_0_ANDROID_ALPHA5_OVERLORD_CORE.zip -d .
-          test -f JARVIS_Android_4_0/app/build.gradle.kts
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.11.1'
+          packages: platform-tools
 
-      - name: Compile APK
-        run: |
-          gradle --no-daemon \
-            -p JARVIS_Android_4_0 \
-            clean :app:assembleDebug \
-            --stacktrace
+      - name: Grant Gradle permissions
+        run: chmod +x ./gradlew
 
-      - name: Upload JARVIS APK
+      - name: Clean project
+        run: ./gradlew clean
+
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-4.0-OVERLORD-CORE-ALPHA5
-          path: JARVIS_Android_4_0/app/build/outputs/apk/debug/*.apk
+          name: JARVIS-4-OVERLORD-CORE-Alpha5
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
-
