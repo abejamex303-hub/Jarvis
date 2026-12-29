@@ -1,35 +1,58 @@
-name: JARVIS APK
+name: Compilar APK de JARVIS
+
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [ main, master ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: unzip -q JARVIS_4_0_ANDROID_ALPHA5_OVERLORD_CORE.zip
-      - name: Corregir versiones
-        working-directory: JARVIS_Android_4_0
+      - name: Descargar el código
+        uses: actions/checkout@v7
+
+      - name: Ubicar el proyecto
+        id: proyecto
         run: |
-          sed -i 's/version "2\.1\.20"/version "2.3.21"/' build.gradle.kts
-          sed -i -e 's/litertlm-android:latest\.release/litertlm-android:0.18.0/' -e '/kotlinOptions/d' app/build.gradle.kts
-      - uses: actions/setup-java@v4
+          buscar() { find . -name 'settings.gradle*' -not -path '*/build/*' | head -n 1; }
+          F=$(buscar)
+          if [ -z "$F" ]; then
+            Z=$(find . -iname 'JARVIS*.zip' | sort -V | tail -n 1)
+            if [ -n "$Z" ]; then unzip -q "$Z" -d desempaquetado; F=$(buscar); fi
+          fi
+          if [ -z "$F" ]; then echo "::error::No encontré settings.gradle.kts"; exit 1; fi
+          echo "dir=$(dirname "$F")" >> "$GITHUB_OUTPUT"
+
+      - name: Java 17
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
-        with:
-          packages: platform-tools
-      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
-      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Paquetes del SDK
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+
+      - name: Gradle
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.11.1'
-      - run: gradle --no-daemon :app:assembleDebug --stacktrace
-        working-directory: JARVIS_Android_4_0
-      - uses: actions/upload-artifact@v4
+          cache-provider: basic
+
+      - name: Compilar
+        working-directory: ${{ steps.proyecto.outputs.dir }}
+        run: gradle --no-daemon :app:assembleDebug --stacktrace
+
+      - name: Subir APK
+        uses: actions/upload-artifact@v7
         with:
-          name: JARVIS-APK
-          path: JARVIS_Android_4_0/app/build/outputs/apk/debug/*.apk
+          name: JARVIS-debug-APK
+          path: ${{ steps.proyecto.outputs.dir }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 14
