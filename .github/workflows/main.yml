@@ -1,4 +1,5 @@
-name: Compilar JARVIS 5.0 (APK)
+
+name: JARVIS 4.0 - OVERLORD CORE
 
 on:
   workflow_dispatch:
@@ -6,142 +7,41 @@ on:
     branches:
       - main
       - master
-    paths:
-      - '**.zip'
-      - '.github/workflows/main.yml'
 
 permissions:
   contents: read
 
-concurrency:
-  group: jarvis-5-android-build
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Preparar y compilar JARVIS 5.0
+    name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
 
     steps:
-      - name: Descargar repositorio
-        uses: actions/checkout@v5
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Configurar Java 17
-        uses: actions/setup-java@v5
+      - name: Set up Java
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Configurar Android SDK
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: '12266719'
-          accept-android-sdk-licenses: true
-          packages: platform-tools
 
-      # setup-android ya acepta las licencias. No repetir "yes | sdkmanager":
-      # con pipefail, yes puede terminar con Broken pipe cuando sdkmanager cierra stdin.
-      - name: Instalar plataforma y Build Tools
-        shell: bash
-        run: |
-          set -euo pipefail
-          sdkmanager --install \
-            "platform-tools" \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-          sdkmanager --list_installed
+      - name: Grant Gradle permissions
+        run: chmod +x ./gradlew
 
-      - name: Localizar y descomprimir ZIP
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p _jarvis_source
+      - name: Clean project
+        run: ./gradlew clean
 
-          ZIP_FILE=""
-          if [ -f "JARVIS-5.0-ANDROID-GITHUB-READY.zip" ]; then
-            ZIP_FILE="JARVIS-5.0-ANDROID-GITHUB-READY.zip"
-          else
-            ZIP_FILE="$(find . -maxdepth 1 -type f -iname '*.zip' -print -quit || true)"
-          fi
+      - name: Build debug APK
+        run: ./gradlew assembleDebug --stacktrace
 
-          if [ -n "$ZIP_FILE" ]; then
-            echo "ZIP encontrado: $ZIP_FILE"
-            unzip -oq "$ZIP_FILE" -d _jarvis_source
-          else
-            echo "No hay ZIP en la raíz; se buscará el proyecto ya extraído."
-          fi
-
-      - name: Detectar proyecto Android
-        shell: bash
-        run: |
-          set -euo pipefail
-          SETTINGS="$(find _jarvis_source . \
-            -path './.git' -prune -o \
-            -path './.github' -prune -o \
-            -type f \( -name settings.gradle -o -name settings.gradle.kts \) \
-            -print -quit)"
-
-          if [ -z "$SETTINGS" ]; then
-            echo "::error::No se encontró settings.gradle ni settings.gradle.kts. Verifica que el ZIP contenga el proyecto Android completo."
-            find . -maxdepth 4 -type f | head -200
-            exit 1
-          fi
-
-          PROJECT_DIR="$(dirname "$SETTINGS")"
-          echo "Proyecto encontrado: $PROJECT_DIR"
-          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
-
-      - name: Validar proyecto y Gradle Wrapper
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-
-          if [ ! -f gradlew ]; then
-            echo "::error::Falta gradlew (Gradle Wrapper)."
-            exit 1
-          fi
-          if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            echo "::error::Falta gradle/wrapper/gradle-wrapper.properties."
-            exit 1
-          fi
-          if [ ! -d app/src ]; then
-            echo "::error::No se encontró app/src."
-            exit 1
-          fi
-
-          chmod +x gradlew
-          echo "Estructura Android validada."
-
-      - name: Configurar Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Compilar APK Debug
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd "$PROJECT_DIR"
-          ./gradlew --no-daemon --stacktrace clean assembleDebug
-
-      - name: Verificar APK
-        id: apk
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' -print -quit)"
-          if [ -z "$APK" ]; then
-            echo "::error::La compilación terminó sin generar un APK Debug."
-            exit 1
-          fi
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          echo "APK generado: $APK"
-          ls -lh "$APK"
-
-      - name: Publicar APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-5.0-APK-debug
-          path: ${{ env.APK_PATH }}
+          name: JARVIS-4-OVERLORD-CORE-Alpha5
+          path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
