@@ -1,75 +1,30 @@
-
-name: JARVIS 4.0 - OVERLORD CORE
-
+name: JARVIS APK
 on:
   workflow_dispatch:
-    inputs:
-      build_type:
-        description: "Tipo de compilación"
-        required: true
-        default: "debug"
-        type: choice
-        options:
-          - debug
-
   push:
-    branches:
-      - main
-
-permissions:
-  contents: read
+    branches: [main]
 
 jobs:
   build:
-    name: Build JARVIS Android APK
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          ref: main
-
-      - name: Verify branch and workflow
-        run: |
-          echo "Branch: $GITHUB_REF"
-          echo "Commit: $GITHUB_SHA"
-          echo "Workflow: $GITHUB_WORKFLOW"
-
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v4
+      - run: unzip -q JARVIS_4_0_ANDROID_ALPHA5_OVERLORD_CORE.zip
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          packages: platform-tools
-
-      - name: Accept Android licenses
-        run: yes | sdkmanager --licenses || true
-
-      - name: Verify project structure
-        run: |
-          ls -la
-          test -f gradlew
-          test -d app
-
-      - name: Grant Gradle permissions
-        run: chmod +x ./gradlew
-
-      - name: Clean project
-        run: ./gradlew clean
-
-      - name: Build APK
-        run: ./gradlew assembleDebug --stacktrace
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
+          gradle-version: '8.11.1'
+      - run: gradle --no-daemon :app:assembleDebug --stacktrace
+        working-directory: JARVIS_Android_4_0
+      - uses: actions/upload-artifact@v4
         with:
-          name: JARVIS-4-OVERLORD-CORE-Alpha5
-          path: app/build/outputs/apk/debug/*.apk
+          name: JARVIS-APK
+          path: JARVIS_Android_4_0/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
-          retention-days: 14
+
+      
