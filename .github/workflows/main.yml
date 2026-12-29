@@ -10,6 +10,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -q JARVIS_4_0_ANDROID_ALPHA5_OVERLORD_CORE.zip
+      - name: Corregir versiones
+        working-directory: JARVIS_Android_4_0
+        run: |
+          sed -i 's/version "2\.1\.20"/version "2.3.21"/' build.gradle.kts
+          sed -i -e 's/litertlm-android:latest\.release/litertlm-android:0.18.0/' -e '/kotlinOptions/d' app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
